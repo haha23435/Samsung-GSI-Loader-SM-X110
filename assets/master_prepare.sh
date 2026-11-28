@@ -1419,48 +1419,34 @@ DATA_IDC="$STAGE/data/system/devices/idc"
 rm -rf "$IDC_STAGE" 2>/dev/null || true
 mkdir -p "$IDC_STAGE" "$DATA_IDC" 2>/dev/null || true
 
-# Preserve any existing .idc files from the read-only GSI rootfs
-if [ -d "$ROOTFS/system/usr/idc" ]; then
-    cp -a "$ROOTFS/system/usr/idc/"* "$IDC_STAGE/" 2>/dev/null || true
-fi
+# Preserve existing .idc files from host /vendor/usr/idc and guest /system/usr/idc
+[ -d "$ROOTFS/vendor/usr/idc" ] && cp -a "$ROOTFS/vendor/usr/idc/"* "$IDC_STAGE/" 2>/dev/null || true
+[ -d "$ROOTFS/system/usr/idc" ] && cp -a "$ROOTFS/system/usr/idc/"* "$IDC_STAGE/" 2>/dev/null || true
 
 write_himax_idc() {
     _idc_target="$1"
     cat > "$_idc_target" <<'HIMAXIDC'
-# Himax Touchscreen Input Device Configuration (SM-X110 GSI)
+# Himax Touchscreen Input Device Configuration (Samsung Galaxy Tab A9)
 device.internal = 1
 
 touch.deviceType = touchScreen
 touch.orientationAware = 1
-
-touch.size.calibration = diameter
-touch.size.scale = 1.0
-touch.size.bias = 0.0
-touch.size.isSummed = 0
-
-touch.pressure.calibration = none
-
-cursor.mode = navigation
-cursor.orientationAware = 1
-keyboard.orientationAware = 1
+touch.gestureMode = spots
 HIMAXIDC
     chmod 644 "$_idc_target" 2>/dev/null || true
 }
 
-# Write baseline Himax / Samsung TSP canonical names
-for _base_idc in himax-touchscreen himax_touchscreen himax-ts himax_ts sec_touchscreen; do
+for _base_idc in himax-touchscreen himax_touchscreen himax-ts himax_ts sec_touchscreen mtk-tpd; do
     write_himax_idc "$IDC_STAGE/${_base_idc}.idc"
     write_himax_idc "$DATA_IDC/${_base_idc}.idc"
 done
 
-# Dynamically detect the exact kernel evdev name on this SM-X110 revision
 for _inp in /sys/class/input/input*/name; do
     [ -f "$_inp" ] || continue
     _raw_name="$(cat "$_inp" 2>/dev/null)"
     _low_name="$(printf '%s' "$_raw_name" | tr 'A-Z' 'a-z')"
     case "$_low_name" in
-        *himax*|*hx83*|*tsp*|*touch*)
-            # Android InputDeviceIdentifier canonical filename sanitization
+        *himax*|*hx83*|*tsp*|*touch*|*tpd*)
             _canon="$(printf '%s' "$_raw_name" | sed 's/[^A-Za-z0-9_-]/_/g')"
             if [ -n "$_canon" ]; then
                 write_himax_idc "$IDC_STAGE/${_canon}.idc"
@@ -1474,14 +1460,25 @@ done
 chown -R 1000:1000 "$STAGE/data/system/devices" 2>/dev/null || true
 chmod 755 "$STAGE/data/system/devices" "$DATA_IDC" 2>/dev/null || true
 $BB chcon -R u:object_r:system_data_file:s0 "$STAGE/data/system/devices" 2>/dev/null || true
+$BB chcon -R u:object_r:system_file:s0 "$IDC_STAGE" 2>/dev/null || true
 
+_IDC_BOUND=0
 if [ -d "$ROOTFS/system/usr/idc" ]; then
     $BB umount -l "$ROOTFS/system/usr/idc" 2>/dev/null || true
     if $BB mount --bind "$IDC_STAGE" "$ROOTFS/system/usr/idc" 2>/dev/null; then
         echo "HIMAX_IDC: bind-mounted $IDC_STAGE -> $ROOTFS/system/usr/idc"
-    else
-        echo "HIMAX_IDC_WARN: bind mount failed for $ROOTFS/system/usr/idc (falling back to /data/system/devices/idc)"
+        _IDC_BOUND=1
     fi
+fi
+if [ -d "$ROOTFS/vendor/usr/idc" ]; then
+    $BB umount -l "$ROOTFS/vendor/usr/idc" 2>/dev/null || true
+    if $BB mount --bind "$IDC_STAGE" "$ROOTFS/vendor/usr/idc" 2>/dev/null; then
+        echo "HIMAX_IDC: bind-mounted $IDC_STAGE -> $ROOTFS/vendor/usr/idc"
+        _IDC_BOUND=1
+    fi
+fi
+if [ "$_IDC_BOUND" -eq 0 ]; then
+    echo "HIMAX_IDC_WARN: neither /system/usr/idc nor /vendor/usr/idc existed to bind-mount (relying on /data/system/devices/idc)"
 fi
 # 5.9.5-SCRIPTS-START: share folder, density staging, guest-root hook.
 echo "=== 5.9.5. Storage share / density / guest-root ==="
