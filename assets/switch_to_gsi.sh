@@ -1003,6 +1003,19 @@ while true; do
                 esac
             done
             $BB nsenter -t \$PID -m /system/bin/input keyevent 224
+            sleep 1
+            for _tsp_en in /sys/class/sec/tsp/input/enabled /sys/class/sec/tsp/enabled; do
+                [ -w "$_tsp_en" ] && echo 1 > "$_tsp_en" 2>/dev/null || true
+            done
+            for _inp_dir in /sys/class/input/input*; do
+                [ -f "$_inp_dir/name" ] || continue
+                case "$(cat "$_inp_dir/name" 2>/dev/null | tr 'A-Z' 'a-z')" in
+                    *himax*|*hx83*|*tsp*|*touch*|*tpd*)
+                        [ -f "$_inp_dir/enabled" ] && echo 1 > "$_inp_dir/enabled" 2>/dev/null || true
+                        ;;
+                esac
+            done
+            chmod 0666 /dev/input/event* 2>/dev/null || true
             $BB nsenter -t \$PID -m /system/bin/input keyevent 82
             $BB nsenter -t \$PID -m /system/bin/am unlock-user 0
             $BB nsenter -t \$PID -m /system/bin/am start -a android.intent.action.MAIN -c android.intent.category.HOME
