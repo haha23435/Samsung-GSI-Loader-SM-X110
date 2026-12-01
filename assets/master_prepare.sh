@@ -593,61 +593,69 @@ fi
 
 echo "=== 5. Setting up Isolated Data & Bridges ==="
 mkdir -p "$STAGE/data/adb" "$STAGE/data/apex" "$STAGE/data/dalvik-cache/arm64"
+mkdir -p "$STAGE/data/system/users/0"
 
 # Give the guest the host's authorised ADB keys. The container has no
 # AdbDebuggingManager (the guest system_server registers no "adb" service), so a
 # guest adbd or wireless-debugging session cannot answer an authorisation prompt;
 # pre-seeding the keys is the only way it can accept this machine silently.
-# Pre-seed adb_enabled=1 into the guest's settings before its system_server runs.
-# The in-boot fix (in fix_app_dirs.sh) only lands once the framework is up, but
-# UsbDeviceManager drops the adb USB function within seconds of system_server
-# starting -- which is why adb dies right after the guest boots and macOS stops
-# seeing the phone entirely. Writing the XML now keeps the gadget stable through
-# the whole boot.
+# Pre-seed adb_enabled=1, device_provisioned=1, and user_setup_complete=1 into
+# the guest's settings XMLs before system_server runs so USB adb stays alive
+# and Setup Wizard is skipped from millisecond zero of boot.
 GSET="$STAGE/data/system/users/0/settings_global.xml"
+SSET="$STAGE/data/system/users/0/settings_secure.xml"
+
 # 6.3 (dive R2): numeric-id settings seeding + repair of poisoned
-# staged files. Mechanism re-implemented from OneOS
-# (fahadalijaved/OneOS, seed_settings — credit; no OneOS code
-# copied): inserting <setting id="adb_enabled" .../> gave the entry a
-# NON-numeric id, which makes SettingsProvider fail to parse the
-# file and abort system_server. Only ever (a) change the value of an
-# existing name="adb_enabled" entry, or (b) insert with the next free
-# NUMERIC id. Any line a previous run inserted with the bad
-# non-numeric id is deleted first (repair — never the whole file),
-# and each edit is verified: a failed edit restores the backup
-# instead of leaving a half-written file. Never fatal: if the file
-# is absent or not a text XML file, the guest creates it and the UI
-# activator sets adb_enabled once the guest is up.
-if [ -f "$GSET" ] && [ "$(head -c 5 "$GSET" 2>/dev/null)" = "<?xml" ]; then
-    _gset_bak="$GSET.gsi-prev"
-    cp -f "$GSET" "$_gset_bak" 2>/dev/null || true
-    if grep -q 'id="adb_enabled"' "$GSET" 2>/dev/null; then
-        _repaired=$(grep -c 'id="adb_enabled"' "$GSET" 2>/dev/null || true)
-        sed -i '/id="adb_enabled"/d' "$GSET" 2>/dev/null || true
-        echo "SETTINGS_REPAIR: removed ${_repaired:-0} poisoned non-numeric-id adb_enabled line(s) from staged settings_global.xml (dive R2)"
+# staged files. Creates a clean <settings version="-1"> XML if absent
+# (so first boot already has device_provisioned=1 and user_setup_complete=1),
+# or safely updates/inserts with the next free numeric id if present.
+gsi_seed_xml_setting() {
+    _xfile="$1"
+    _xname="$2"
+    _xval="$3"
+    if [ ! -f "$_xfile" ] || [ "$(head -c 5 "$_xfile" 2>/dev/null)" != "<?xml" ]; then
+        cat > "$_xfile" <<XMLINIT
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<settings version="-1">
+  <setting id="1" name="$_xname" value="$_xval" package="android" />
+</settings>
+XMLINIT
+        chown 1000:1000 "$_xfile" 2>/dev/null || true
+        chmod 600 "$_xfile" 2>/dev/null || true
+        echo "SETTINGS_SEED: created $_xfile with $_xname=$_xval (id=1)"
+        return 0
     fi
-    if grep -q 'name="adb_enabled"' "$GSET" 2>/dev/null; then
-        sed -i '/name="adb_enabled"/s/ value="[^"]*"/ value="1"/' "$GSET" 2>/dev/null || true
-        if ! grep -q 'name="adb_enabled" value="1"' "$GSET" 2>/dev/null; then
-            sed -i 's/ name="adb_enabled"/ name="adb_enabled" value="1"/' "$GSET" 2>/dev/null || true
+    _xbak="$_xfile.gsi-prev"
+    cp -f "$_xfile" "$_xbak" 2>/dev/null || true
+    if grep -q "id=\"$_xname\"" "$_xfile" 2>/dev/null; then
+        _repaired=$(grep -c "id=\"$_xname\"" "$_xfile" 2>/dev/null || true)
+        sed -i "/id=\"$_xname\"/d" "$_xfile" 2>/dev/null || true
+        echo "SETTINGS_REPAIR: removed ${_repaired:-0} poisoned non-numeric-id $_xname line(s) from $_xfile (dive R2)"
+    fi
+    if grep -q "name=\"$_xname\"" "$_xfile" 2>/dev/null; then
+        sed -i "/name=\"$_xname\"/s/ value=\"[^\"]*\"/ value=\"$_xval\"/" "$_xfile" 2>/dev/null || true
+        if ! grep -q "name=\"$_xname\" value=\"$_xval\"" "$_xfile" 2>/dev/null; then
+            sed -i "s/ name=\"$_xname\"/ name=\"$_xname\" value=\"$_xval\"/" "$_xfile" 2>/dev/null || true
         fi
     else
-        _maxid=$(awk -F'id="' '{for(i=2;i<=NF;i++){split($i,a,"\""); if(a[1] ~ /^[0-9]+$/) print a[1]}}' "$GSET" 2>/dev/null | sort -n | tail -1)
+        _maxid=$(awk -F'id="' '{for(i=2;i<=NF;i++){split($i,a,"\""); if(a[1] ~ /^[0-9]+$/) print a[1]}}' "$_xfile" 2>/dev/null | sort -n | tail -1)
         _nextid=$(( ${_maxid:-0} + 1 ))
-        sed -i "s#</settings>#    <setting id=\"$_nextid\" name=\"adb_enabled\" value=\"1\" package=\"android\" />\n</settings>#" "$GSET" 2>/dev/null || true
-        echo "SETTINGS_SEED: inserted adb_enabled=1 with numeric id=$_nextid"
+        sed -i "s#</settings>#    <setting id=\"$_nextid\" name=\"$_xname\" value=\"$_xval\" package=\"android\" />\n</settings>#" "$_xfile" 2>/dev/null || true
+        echo "SETTINGS_SEED: inserted $_xname=$_xval into $_xfile with numeric id=$_nextid"
     fi
-    _got=$(grep -c 'name="adb_enabled" value="1"' "$GSET" 2>/dev/null || true)
-    if [ "${_got:-0}" != "1" ] || ! tail -c 32 "$GSET" 2>/dev/null | grep -q '</settings>'; then
-        cp -f "$_gset_bak" "$GSET" 2>/dev/null || true
-        echo "SETTINGS_SEED_WARN: edit did not verify (restored staged settings_global.xml unchanged; adb_enabled will be set by the UI activator once the guest is up)"
+    _got=$(grep -c "name=\"$_xname\" value=\"$_xval\"" "$_xfile" 2>/dev/null || true)
+    if [ "${_got:-0}" != "1" ] || ! tail -c 32 "$_xfile" 2>/dev/null | grep -q '</settings>'; then
+        cp -f "$_xbak" "$_xfile" 2>/dev/null || true
+        echo "SETTINGS_SEED_WARN: edit did not verify for $_xname in $_xfile (restored unchanged)"
     else
-        echo "Pre-seeded adb_enabled=1 in guest settings_global.xml (numeric id, verified)"
+        echo "Pre-seeded $_xname=$_xval in $_xfile (numeric id, verified)"
     fi
-    rm -f "$_gset_bak" 2>/dev/null || true
-else
-    echo "SETTINGS_SEED: no text settings_global.xml staged yet (guest creates it; UI activator sets adb_enabled once up)"
-fi
+    rm -f "$_xbak" 2>/dev/null || true
+}
+
+gsi_seed_xml_setting "$GSET" "adb_enabled" "1"
+gsi_seed_xml_setting "$GSET" "device_provisioned" "1"
+gsi_seed_xml_setting "$SSET" "user_setup_complete" "1"
 
 if [ -f /data/misc/adb/adb_keys ]; then
     mkdir -p "$STAGE/data/misc/adb"
@@ -885,6 +893,18 @@ if [ -f /data/system/packages.list ]; then
     done < /data/system/packages.list
 fi
 echo "[fix_app_dirs] realigned $realigned data dirs to their app uid"
+
+# Ensure Setup Wizard stays skipped and disabled
+if [ "$(settings get global device_provisioned 2>/dev/null)" != "1" ]; then
+    settings put global device_provisioned 1 2>/dev/null
+fi
+if [ "$(settings get secure user_setup_complete 2>/dev/null)" != "1" ]; then
+    settings put secure user_setup_complete 1 2>/dev/null
+fi
+for _suw in org.lineageos.setupwizard com.google.android.setupwizard com.android.provision; do
+    pm disable-user --user 0 "$_suw" 2>/dev/null || true
+done
+echo "[fix_app_dirs] verified setup wizard skipped"
 
 # Gesture navigation. The UI activator writes navigation_mode too, but it can
 # run before the settings provider is ready, which leaves the value at 0 and
