@@ -1018,8 +1018,14 @@ while true; do
             chmod 0666 /dev/input/event* 2>/dev/null || true
             $BB nsenter -t \$PID -m /system/bin/input keyevent 82
             $BB nsenter -t \$PID -m /system/bin/am unlock-user 0
+            # Skip LineageOS / AOSP / Google Setup Wizard before launching HOME
+            $BB nsenter -t \$PID -m /system/bin/settings put global device_provisioned 1 2>/dev/null || true
+            $BB nsenter -t \$PID -m /system/bin/settings put secure user_setup_complete 1 2>/dev/null || true
+            for _suw_pkg in org.lineageos.setupwizard com.google.android.setupwizard com.android.provision; do
+                $BB nsenter -t \$PID -m /system/bin/pm disable-user --user 0 \$_suw_pkg 2>/dev/null || true
+            done
             $BB nsenter -t \$PID -m /system/bin/am start -a android.intent.action.MAIN -c android.intent.category.HOME
-            echo '[UI Activator] Home activated!'
+            echo '[UI Activator] Home activated (Setup Wizard skipped)!'
             echo '[UI Activator] Creating missing app data dirs...'
             $BB nsenter -t \$PID -m /system/bin/sh /data/local/tmp/fix_app_dirs.sh 2>/dev/null || true
 
